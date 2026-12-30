@@ -1,0 +1,44 @@
+# Dependencias y salidas de build
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Binarios compilados y herramientas externas
+*.exe
+*.msi
+*.dll
+mpv.exe
+yt-dlp.exe
+ffmpeg.exe
+
+# Biblioteca de canciones y medios locales (no se suben por peso y derechos)
+songs/
+*.mp4
+*.mkv
+*.avi
+*.webm
+*.mov
+*.mp3
+*.wav
+*.ogg
+*.m4a
+
+# Cachés y datos portables del usuario
+cover_cache/
+artist_collage_cache/
+ultrastage-cache.json
+library-cache*.json
+library-path.txt
+favorites.txt
+settings.txt
+play_stats.json
+card_size.txt
+history.txt
+
+# Logs y temporales
+*.log
+mpv.log*
+*.tmp
+.DS_Store
+Thumbs.db
