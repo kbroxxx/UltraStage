@@ -150,6 +150,15 @@ UltraStage/
 
 ---
 
+## Ecosistema UltraStage: crea tus propias canciones
+
+Para crear o preparar canciones nuevas en formato UltraStar de manera fácil y rápida, también se desarrolló la aplicación complementaria **`UltraStage_song_creator`** *(evolución de UltraStar Song Creator)*:
+
+- **Repositorio:** `https://github.com/kbroxxx/UltraStage_song_creator` *(próximamente publicado)*
+- Pensada para generar carpetas listas para soltar directamente dentro de `songs/` y cantarlas al instante en **UltraStage**.
+
+---
+
 ## Atajos de teclado
 
 | Atajo | Acción |
