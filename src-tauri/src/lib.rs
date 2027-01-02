@@ -14,7 +14,10 @@ use std::time::Instant;
 
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 
-use models::{AppSettings, LibraryPayload, ParsedLyrics, PlaybackSnapshot, Song, SongStats, YouTubeResult};
+use models::{
+    AppSettings, DeleteSongResult, DuplicateGroup, LibraryPayload, ParsedLyrics, PlaybackSnapshot, Song, SongStats,
+    YouTubeResult,
+};
 use mpv::MpvEngine;
 
 pub struct AppState {
@@ -342,6 +345,93 @@ async fn set_songs_root(
 }
 
 #[tauri::command]
+async fn find_duplicates(state: tauri::State<'_, Arc<AppState>>) -> Result<Vec<DuplicateGroup>, String> {
+    let state_arc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let songs = state_arc.songs.lock().unwrap().clone();
+        Ok(library::find_duplicates(&songs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_song_copy(
+    state: tauri::State<'_, Arc<AppState>>,
+    txt_path: String,
+) -> Result<DeleteSongResult, String> {
+    let state_arc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if *state_arc.player_active.lock().unwrap() {
+            return Err("Detén la canción antes de borrar una copia.".into());
+        }
+        state_arc.engine.lock().unwrap().stop_preview();
+        let root = state_arc.songs_root.lock().unwrap().clone();
+        let result = library::delete_song_copy(&root, &txt_path)?;
+        {
+            let mut songs = state_arc.songs.lock().unwrap();
+            songs.retain(|s| !s.txt_path.eq_ignore_ascii_case(&txt_path));
+        }
+        {
+            let mut queue = state_arc.queue.lock().unwrap();
+            queue.retain(|s| !s.txt_path.eq_ignore_ascii_case(&txt_path));
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_song(
+    state: tauri::State<'_, Arc<AppState>>,
+    txt_path: String,
+) -> Result<DeleteSongResult, String> {
+    let state_arc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if *state_arc.player_active.lock().unwrap() {
+            return Err("Detén la canción antes de eliminarla.".into());
+        }
+        state_arc.engine.lock().unwrap().stop_preview();
+        let root = state_arc.songs_root.lock().unwrap().clone();
+        let result = library::delete_song_forever(&root, &txt_path)?;
+        {
+            let mut songs = state_arc.songs.lock().unwrap();
+            songs.retain(|s| !s.txt_path.eq_ignore_ascii_case(&txt_path));
+        }
+        {
+            let mut queue = state_arc.queue.lock().unwrap();
+            queue.retain(|s| !s.txt_path.eq_ignore_ascii_case(&txt_path));
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn update_song_cover(
+    state: tauri::State<'_, Arc<AppState>>,
+    txt_path: String,
+    image_path: String,
+) -> Result<Song, String> {
+    let state_arc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = state_arc.songs_root.lock().unwrap().clone();
+        let song = library::update_song_cover(&root, &txt_path, &image_path)?;
+        {
+            let mut songs = state_arc.songs.lock().unwrap();
+            if let Some(current) = songs.iter_mut().find(|s| s.txt_path.eq_ignore_ascii_case(&txt_path)) {
+                *current = song.clone();
+            }
+        }
+        Ok(song)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn toggle_favorite(state: tauri::State<'_, Arc<AppState>>, txt_path: String) -> Vec<String> {
     let mut favs = state.favorites.lock().unwrap();
     store::toggle_favorite(&txt_path, &mut favs);
@@ -388,6 +478,49 @@ fn set_preview_rect(
         let show = visible && !player_active && has_video_preview && w > 10 && h > 10;
         win_host::set_child_rect(preview_hwnd, x, y, w, h, show);
     }
+}
+
+#[tauri::command]
+async fn preview_duplicate(
+    state: tauri::State<'_, Arc<AppState>>,
+    txt_path: String,
+) -> Result<(), String> {
+    let state_arc = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if *state_arc.player_active.lock().unwrap() {
+            return Err("Detén la canción antes de escuchar una copia.".into());
+        }
+        let song = {
+            let songs = state_arc.songs.lock().unwrap();
+            songs
+                .iter()
+                .find(|s| s.txt_path.eq_ignore_ascii_case(&txt_path))
+                .cloned()
+        }
+        .ok_or_else(|| "No encontré esa copia en la biblioteca.".to_string())?;
+
+        let mut vol = state_arc.settings.lock().unwrap().preview_volume;
+        if vol <= 0 {
+            vol = 52;
+        }
+
+        *state_arc.preview_allowed.lock().unwrap() = false;
+        *state_arc.preview_rect.lock().unwrap() = (0, 0, 0, 0);
+        #[cfg(windows)]
+        {
+            let preview_hwnd = *state_arc.preview_host_hwnd.lock().unwrap();
+            win_host::set_child_rect(preview_hwnd, 0, 0, 0, 0, false);
+        }
+
+        state_arc
+            .engine
+            .lock()
+            .unwrap()
+            .start_preview(&song, 0, vol);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -745,6 +878,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             load_library,
             set_songs_root,
+            find_duplicates,
+            preview_duplicate,
+            delete_song_copy,
+            delete_song,
+            update_song_cover,
             toggle_favorite,
             save_settings,
             set_preview_rect,

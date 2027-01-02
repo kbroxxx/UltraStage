@@ -4,6 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   AppSettings,
+  DeleteSongResult,
+  DuplicateCopy,
+  DuplicateGroup,
   LibraryPayload,
   Song,
   SongStats,
@@ -15,6 +18,7 @@ import {
   normalizeFavPath,
   normalizeQuery,
 } from "./types";
+import { BACKGROUNDS, COLORS, applyTheme, normalizeAppearance, resolveBackground, resolveColor } from "./looks";
 
 const SORT_OPTIONS: { value: SortMode; label: string }[] = [
   { value: "artist_asc", label: "↕ Artista (A → Z)" },
@@ -36,6 +40,12 @@ function parseYearNum(y: string): number {
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   volume: 75,
   previewVolume: 52,
@@ -52,6 +62,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   sungColor: "#A573FF",
   p2SungColor: "#58D6BE",
   sortBy: "artist_asc",
+  look: "cristal",
+  color: "cristal",
+  background: "cristal",
 };
 
 interface GridItem {
@@ -88,8 +101,19 @@ export default function App() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [ytOpen, setYtOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dupOpen, setDupOpen] = useState(false);
+  const [dupGroups, setDupGroups] = useState<DuplicateGroup[]>([]);
+  const [dupBusy, setDupBusy] = useState(false);
+  const [dupListening, setDupListening] = useState("");
+  const [dupPendingDelete, setDupPendingDelete] = useState<DuplicateCopy | null>(null);
   const [playerOpen, setPlayerOpen] = useState(false);
   const [toast, setToast] = useState("");
+  const [coverBusy, setCoverBusy] = useState(false);
+  const [coverRev, setCoverRev] = useState<Record<string, number>>({});
+  const [manageOpen, setManageOpen] = useState(false);
+  const [manageQuery, setManageQuery] = useState("");
+  const [managePendingDelete, setManagePendingDelete] = useState<Song | null>(null);
+  const [manageBusy, setManageBusy] = useState(false);
   const [mutedPreview, setMutedPreview] = useState(false);
   const volBeforeMuteRef = useRef(52);
 
@@ -123,7 +147,7 @@ export default function App() {
       setSongs(data.songs);
       setFavorites(new Set(data.favorites));
       setPlayStats(data.playStats || {});
-      setSettings(data.settings);
+      setSettings(normalizeAppearance({ ...DEFAULT_SETTINGS, ...data.settings }));
       setHasYtDlp(data.hasYtDlp);
       setStatusHint(
         data.hasMpv
@@ -142,7 +166,9 @@ export default function App() {
     invoke<Song[]>("get_queue").then(setQueue).catch(() => {});
 
     const unlistenQ = listen<Song[]>("queue-updated", (e) => setQueue(e.payload));
-    const unlistenS = listen<AppSettings>("settings-updated", (e) => setSettings(e.payload));
+    const unlistenS = listen<AppSettings>("settings-updated", (e) =>
+      setSettings(normalizeAppearance({ ...DEFAULT_SETTINGS, ...e.payload }))
+    );
     const unlistenP = listen<number>("library-progress", (e) =>
       setStatusHint(`Escaneando biblioteca… ${e.payload} archivos revisados`)
     );
@@ -210,6 +236,15 @@ export default function App() {
   );
 
   const sortBy: SortMode = settings.sortBy || "artist_asc";
+
+  const manageSongs = useMemo(() => {
+    const q = normalizeQuery(manageQuery);
+    const list = q ? songs.filter((s) => s.searchText.includes(q)) : songs;
+    return [...list].sort((a, b) =>
+      a.artist.localeCompare(b.artist, "es", { sensitivity: "base" }) ||
+      a.title.localeCompare(b.title, "es", { sensitivity: "base" })
+    );
+  }, [songs, manageQuery]);
 
   // Filtrado + ordenación instantánea (< 3 ms en 4.132 canciones)
   const visibleSongs = useMemo(() => {
@@ -376,6 +411,8 @@ export default function App() {
     !queueOpen &&
     !ytOpen &&
     !settingsOpen &&
+    !dupOpen &&
+    !manageOpen &&
     !!selectedSong &&
     !selectedSong.isYoutube &&
     selectedSong.isVideo;
@@ -412,7 +449,7 @@ export default function App() {
   useEffect(() => {
     if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     invoke("stop_preview").catch(() => {});
-    if (!selectedSong || selectedSong.isYoutube || playerOpen) return;
+    if (!selectedSong || selectedSong.isYoutube || playerOpen || dupOpen || manageOpen) return;
 
     const songToPreview = selectedSong;
     previewTimerRef.current = window.setTimeout(() => {
@@ -434,7 +471,7 @@ export default function App() {
     return () => {
       if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     };
-  }, [selectedSong?.txtPath, playerOpen]);
+  }, [selectedSong?.txtPath, playerOpen, dupOpen, manageOpen]);
 
   // Cálculos de virtualización
   const cardGap = 13;
@@ -470,8 +507,13 @@ export default function App() {
       const el = gridRef.current;
       if (!el) return;
       const row = Math.floor(idx / cols);
-      const top = row * (actualCardH + cardGap);
-      el.scrollTo({ top, behavior: "smooth" });
+      const rowTop = row * (actualCardH + cardGap);
+      const centered = rowTop - (el.clientHeight - actualCardH) / 2;
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTo({
+        top: Math.min(maxScroll, Math.max(0, centered)),
+        behavior: "smooth",
+      });
     },
     [cols, actualCardH, cardGap]
   );
@@ -529,11 +571,115 @@ export default function App() {
 
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next = normalizeAppearance({ ...prev, ...patch });
       invoke("save_settings", { settings: next }).catch(() => {});
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    applyTheme(settings.color, settings.background);
+  }, [settings.color, settings.background]);
+
+  const closeDuplicates = useCallback(() => {
+    setDupOpen(false);
+    setDupPendingDelete(null);
+    setDupListening("");
+    invoke("stop_preview").catch(() => {});
+  }, []);
+
+  const refreshDuplicates = useCallback(async () => {
+    setDupBusy(true);
+    try {
+      const groups = await invoke<DuplicateGroup[]>("find_duplicates");
+      setDupGroups(groups);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setDupBusy(false);
+    }
+  }, [showToast]);
+
+  const openDuplicates = useCallback(async () => {
+    setDupOpen(true);
+    setDupPendingDelete(null);
+    setDupListening("");
+    invoke("stop_preview").catch(() => {});
+    await refreshDuplicates();
+  }, [refreshDuplicates]);
+
+  const listenDuplicate = useCallback(
+    async (copy: DuplicateCopy) => {
+      if (dupListening === copy.txtPath) {
+        await invoke("stop_preview").catch(() => {});
+        setDupListening("");
+        return;
+      }
+      try {
+        await invoke("preview_duplicate", { txtPath: copy.txtPath });
+        setDupListening(copy.txtPath);
+        showToast(`Escuchando: ${copy.artist} — ${copy.title}`);
+      } catch (err) {
+        setDupListening("");
+        showToast(String(err));
+      }
+    },
+    [dupListening, showToast]
+  );
+
+  const confirmDeleteDuplicate = useCallback(async () => {
+    if (!dupPendingDelete) return;
+    setDupBusy(true);
+    try {
+      await invoke("stop_preview");
+      setDupListening("");
+      const result = await invoke<DeleteSongResult>("delete_song_copy", { txtPath: dupPendingDelete.txtPath });
+      showToast(`Copia retirada · ${formatBytes(result.freedBytes)} · quedó en _copias_retiradas`);
+      setDupPendingDelete(null);
+      await loadLibrary(true);
+      await refreshDuplicates();
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setDupBusy(false);
+    }
+  }, [dupPendingDelete, loadLibrary, refreshDuplicates, showToast]);
+
+  const changeSongCover = useCallback(async (song: Song) => {
+    const selected = await openDialog({
+      multiple: false,
+      title: "Elige la nueva carátula",
+      filters: [{ name: "Imágenes", extensions: ["jpg", "jpeg", "png", "webp", "bmp", "gif"] }],
+    });
+    if (typeof selected !== "string" || !selected) return;
+    setCoverBusy(true);
+    try {
+      const updated = await invoke<Song>("update_song_cover", { txtPath: song.txtPath, imagePath: selected });
+      setSongs((prev) => prev.map((item) => (item.txtPath === updated.txtPath ? updated : item)));
+      setCoverRev((prev) => ({ ...prev, [updated.txtPath]: Date.now() }));
+      showToast(`Carátula actualizada: ${updated.artist} - ${updated.title}`);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setCoverBusy(false);
+    }
+  }, [showToast]);
+
+  const confirmManageDelete = useCallback(async () => {
+    if (!managePendingDelete) return;
+    setManageBusy(true);
+    try {
+      await invoke("stop_preview");
+      const result = await invoke<DeleteSongResult>("delete_song", { txtPath: managePendingDelete.txtPath });
+      showToast(`Canción eliminada · ${formatBytes(result.freedBytes)}`);
+      setManagePendingDelete(null);
+      await loadLibrary(true);
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      setManageBusy(false);
+    }
+  }, [managePendingDelete, loadLibrary, showToast]);
 
   const handleChooseFolder = useCallback(async () => {
     const selected = await openDialog({ directory: true, title: "Elige tu carpeta de canciones UltraStar" });
@@ -637,20 +783,30 @@ export default function App() {
         setQueueOpen((v) => !v);
         return;
       }
+      if (e.ctrlKey && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        if (dupOpen) closeDuplicates();
+        else openDuplicates();
+        return;
+      }
       if (e.key === "F11") {
         e.preventDefault();
         invoke("toggle_fullscreen").catch(() => {});
         return;
       }
       if (e.key === "Escape") {
-        if (ytOpen) setYtOpen(false);
+        if (managePendingDelete) setManagePendingDelete(null);
+        else if (manageOpen) setManageOpen(false);
+        else if (dupPendingDelete) setDupPendingDelete(null);
+        else if (dupOpen) closeDuplicates();
+        else if (ytOpen) setYtOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (queueOpen) setQueueOpen(false);
         else if (artistFilter) setArtistFilter("");
         return;
       }
 
-      if (ytOpen || settingsOpen) return;
+      if (ytOpen || settingsOpen || dupOpen || manageOpen) return;
       const inInput = document.activeElement?.tagName === "INPUT";
       if (inInput && e.key !== "Enter" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
 
@@ -677,6 +833,10 @@ export default function App() {
     query,
     ytOpen,
     settingsOpen,
+    dupOpen,
+    dupPendingDelete,
+    manageOpen,
+    managePendingDelete,
     queueOpen,
     artistFilter,
     gridItems.length,
@@ -686,6 +846,8 @@ export default function App() {
     scrollToIndex,
     activateItem,
     handleOpenYouTube,
+    openDuplicates,
+    closeDuplicates,
   ]);
 
   const countText = groupByArtist && !artistFilter
@@ -695,9 +857,9 @@ export default function App() {
     : `${visibleSongs.length} canciones`;
 
   const previewCoverSrc = selectedSong
-    ? coverUrl(selectedSong.cover || selectedSong.thumbPath)
+    ? coverUrl(selectedSong.thumbPath || selectedSong.cover, coverRev[selectedSong.txtPath] || selectedSong.mtimeSecs)
     : selectedItem?.thumb
-    ? coverUrl(selectedItem.thumb)
+    ? coverUrl(selectedItem.thumb, selectedItem.song ? coverRev[selectedItem.song.txtPath] || selectedItem.song.mtimeSecs : undefined)
     : "";
 
   const selectedPlays = selectedSong ? getStats(selectedSong).plays : selectedItem?.plays ?? 0;
@@ -725,7 +887,7 @@ export default function App() {
       const item = gridItems[idx];
       const selected = idx === selectedIndex;
       const fav = item.song ? isFav(item.song) : false;
-      const thumbSrc = coverUrl(item.thumb);
+      const thumbSrc = coverUrl(item.thumb, item.song ? coverRev[item.song.txtPath] || item.song.mtimeSecs : undefined);
 
       renderedCards.push(
         <div
@@ -780,10 +942,21 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <div className="glass-bg" data-bg={resolveBackground(settings.background).id} aria-hidden="true">
+        <div className="glass-bg-image" />
+        <div className="glass-bg-orbs">
+          <span className="glass-float orb-a" />
+          <span className="glass-float orb-b" />
+          <span className="glass-float orb-c" />
+          <span className="glass-float orb-d" />
+        </div>
+        <div className="glass-bg-shine" />
+        <div className="glass-bg-veil" />
+      </div>
       {/* Fila 1: Buscador Glass + Pill contador (sin título) */}
       <div className="header-row">
         <div className="search-box" onClick={() => searchRef.current?.focus()}>
-          <span className="search-icon">🔍</span>
+          <span className="search-icon" aria-hidden="true">⌕</span>
           <input
             ref={searchRef}
             className="search-input"
@@ -872,6 +1045,25 @@ export default function App() {
         </button>
         <button className="glass-btn" onClick={handleChooseFolder}>
           Carpeta
+        </button>
+        <button
+          className={`glass-btn${dupOpen ? " active" : ""}`}
+          title="Revisar duplicados y escuchar cada versión (Ctrl+D)"
+          onClick={() => openDuplicates()}
+        >
+          Duplicados
+        </button>
+        <button
+          className={`glass-btn${manageOpen ? " active" : ""}`}
+          title="Cambiar carátulas o eliminar canciones"
+          onClick={() => {
+            invoke("stop_preview").catch(() => {});
+            setManageQuery("");
+            setManagePendingDelete(null);
+            setManageOpen(true);
+          }}
+        >
+          Gestionar
         </button>
         <button
           className="glass-btn icon-only"
@@ -1103,10 +1295,116 @@ export default function App() {
       {/* Pie */}
       <footer className="footer-row">
         <span>{statusHint}</span>
-        <span className="version-tag">v1.0.0 · ULTRASTAGE</span>
+        <span className="version-tag">v1.1.0 · ULTRASTAGE</span>
       </footer>
 
       {toast && <div className="glass-toast">{toast}</div>}
+
+      {dupOpen && (
+        <div className="modal-backdrop" onClick={() => closeDuplicates()}>
+          <div className="modal-card dup-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">Canciones duplicadas</h3>
+              <button className="glass-btn icon-only" onClick={() => closeDuplicates()}>✕</button>
+            </div>
+            <p className="dup-help">
+              Pulsa Escuchar en cada copia antes de retirarla. Pueden ser la misma canción en versiones distintas:
+              otro audio, otro vídeo, dúo o un karaoke distinto.
+            </p>
+            <div className="dup-summary">
+              {dupBusy
+                ? "Buscando duplicados…"
+                : dupGroups.length === 0
+                ? "No hay duplicados en la biblioteca."
+                : `${dupGroups.length} grupos · se pueden liberar ${formatBytes(
+                    dupGroups.reduce((acc, g) => acc + g.reclaimableBytes, 0)
+                  )}`}
+            </div>
+            {dupListening && (
+              <div className="dup-now">
+                Escuchando ahora. Compara el audio y, si es otra versión, déjala.
+              </div>
+            )}
+            <div className="dup-list">
+              {dupGroups.map((group) => (
+                <section className="dup-group" key={group.key + group.copies.map((c) => c.txtPath).join("|")}>
+                  <div className="dup-group-head">
+                    <div>
+                      <div className="dup-group-title">{group.label}</div>
+                      <div className="dup-group-reason">{group.reason}</div>
+                    </div>
+                    <div className="dup-group-size">{formatBytes(group.reclaimableBytes)} recuperables</div>
+                  </div>
+                  {group.copies.map((copy) => {
+                    const listening = dupListening === copy.txtPath;
+                    return (
+                      <div className={`dup-copy${listening ? " listening" : ""}`} key={copy.txtPath}>
+                        <div className="dup-copy-meta">
+                          <div className="dup-copy-folder">{copy.folderName}</div>
+                          <div className="dup-copy-detail">
+                            {copy.artist} — {copy.title}
+                            {copy.year ? ` · ${copy.year}` : ""}
+                            {copy.bpm ? ` · ${Math.round(copy.bpm)} BPM` : ""}
+                            {" · "}
+                            {formatBytes(copy.sizeBytes)}
+                            {copy.hasVoiceOff ? " · Voice-Off" : ""}
+                            {copy.isVideo ? " · Vídeo" : " · Audio"}
+                            {copy.sharedFolder ? " · Carpeta compartida" : ""}
+                            {copy.recommended ? " · Recomendada" : ""}
+                          </div>
+                          <div className="dup-copy-files">
+                            {copy.txtName}
+                            {copy.audioName ? ` · ${copy.audioName}` : ""}
+                          </div>
+                        </div>
+                        <div className="dup-copy-actions">
+                          <button
+                            className={`glass-btn${listening ? " active" : ""}`}
+                            onClick={() => listenDuplicate(copy)}
+                          >
+                            {listening ? "■ Detener" : "▶ Escuchar"}
+                          </button>
+                          <button
+                            className="glass-btn youtube"
+                            disabled={dupBusy || group.copies.length < 2}
+                            onClick={() => setDupPendingDelete(copy)}
+                          >
+                            Retirar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </section>
+              ))}
+            </div>
+            {dupPendingDelete && (
+              <div className="dup-confirm">
+                <div>
+                  ¿Retirar esta copia de la biblioteca?
+                  <div className="dup-confirm-path">
+                    {dupPendingDelete.folderName}
+                    {dupPendingDelete.txtName ? ` · ${dupPendingDelete.txtName}` : ""}
+                    {dupPendingDelete.audioName ? ` · ${dupPendingDelete.audioName}` : ""}
+                  </div>
+                  Escúchala antes: puede ser otra versión. Si la retiras, queda en _copias_retiradas por si hay que recuperarla.
+                </div>
+                <div className="dup-copy-actions">
+                  <button className="glass-btn" onClick={() => listenDuplicate(dupPendingDelete)}>
+                    ▶ Escuchar
+                  </button>
+                  <button className="glass-btn" onClick={() => setDupPendingDelete(null)}>
+                    Cancelar
+                  </button>
+                  <button className="glass-btn youtube" disabled={dupBusy} onClick={() => confirmDeleteDuplicate()}>
+                    Sí, retirar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Modal YouTube Karaoke */}
       {ytOpen && (
@@ -1200,15 +1498,120 @@ export default function App() {
         </div>
       )}
 
+      {manageOpen && (
+        <div className="modal-backdrop" onClick={() => !manageBusy && setManageOpen(false)}>
+          <div className="modal-card manage-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title">Gestionar canciones</h3>
+              <button className="glass-btn icon-only" onClick={() => setManageOpen(false)}>✕</button>
+            </div>
+            <p className="dup-help">
+              Busca la canción, cambia su carátula o elimínala. El listado principal queda solo para elegir y cantar.
+            </p>
+            <input
+              className="manage-search"
+              value={manageQuery}
+              onChange={(e) => setManageQuery(e.target.value)}
+              placeholder="Buscar artista, título o carpeta…"
+              autoFocus
+            />
+            <div className="dup-summary">
+              {manageSongs.length} {manageSongs.length === 1 ? "canción" : "canciones"}
+              {!manageQuery && manageSongs.length > 150 ? " · escribe para buscar más rápido" : ""}
+            </div>
+            <div className="manage-list">
+              {(manageQuery ? manageSongs : manageSongs.slice(0, 150)).map((song) => (
+                <div className="manage-row" key={song.txtPath}>
+                  <div className="manage-cover">
+                    {song.thumbPath || song.cover ? (
+                      <img src={coverUrl(song.thumbPath || song.cover, coverRev[song.txtPath] || song.mtimeSecs)} alt="" loading="lazy" />
+                    ) : (
+                      <span>♪</span>
+                    )}
+                  </div>
+                  <div className="manage-meta">
+                    <div className="manage-title">{song.artist} — {song.title}</div>
+                    <div className="manage-folder">{song.txtPath}</div>
+                  </div>
+                  <div className="manage-actions">
+                    <button className="glass-btn" disabled={coverBusy || manageBusy} onClick={() => changeSongCover(song)}>
+                      Carátula
+                    </button>
+                    <button className="glass-btn youtube" disabled={coverBusy || manageBusy} onClick={() => setManagePendingDelete(song)}>
+                      Eliminar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {managePendingDelete && (
+              <div className="dup-confirm">
+                <div>
+                  ¿Eliminar esta canción de la biblioteca?
+                  <div className="dup-confirm-path">
+                    {managePendingDelete.artist} — {managePendingDelete.title}
+                  </div>
+                  Se borra de forma definitiva, junto con su audio, vídeo y carátula si no los usa otra canción de la misma carpeta.
+                </div>
+                <div className="dup-copy-actions">
+                  <button className="glass-btn" onClick={() => setManagePendingDelete(null)}>
+                    Cancelar
+                  </button>
+                  <button className="glass-btn youtube" disabled={manageBusy} onClick={() => confirmManageDelete()}>
+                    Sí, eliminar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Modal Ajustes */}
       {settingsOpen && (
         <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
-          <div className="modal-card" style={{ width: 490 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card settings-modal" style={{ width: 620 }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">⚙ Ajustes</h3>
               <button className="glass-btn icon-only" onClick={() => setSettingsOpen(false)}>✕</button>
             </div>
             <div className="settings-grid">
+              <div className="look-block">
+                <div className="setting-label">Color</div>
+                <p className="look-help">Elige el color de la app. Se puede combinar con cualquier fondo.</p>
+                <div className="look-grid">
+                  {COLORS.map((color) => (
+                    <button
+                      key={color.id}
+                      type="button"
+                      className={`look-card${resolveColor(settings.color).id === color.id ? " active" : ""}`}
+                      onClick={() => updateSettings({ color: color.id })}
+                    >
+                      <span className="look-preview" style={{ background: color.preview }} />
+                      <span className="look-name">{color.name}</span>
+                      <span className="look-hint">{color.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="look-block">
+                <div className="setting-label">Fondo animado</div>
+                <p className="look-help">Elige el fondo. El color de la app no cambia al hacerlo.</p>
+                <div className="look-grid">
+                  {BACKGROUNDS.map((background) => (
+                    <button
+                      key={background.id}
+                      type="button"
+                      className={`look-card${resolveBackground(settings.background).id === background.id ? " active" : ""}`}
+                      onClick={() => updateSettings({ background: background.id })}
+                    >
+                      <span className="look-preview" style={{ background: background.preview }} />
+                      <span className="look-name">{background.name}</span>
+                      <span className="look-hint">{background.hint}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="setting-row">
                 <span className="setting-label">Volumen general</span>
                 <input

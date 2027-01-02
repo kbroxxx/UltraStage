@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "UltraStage",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "identifier": "com.ultrastage.karaoke",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -20,7 +20,7 @@
         "minHeight": 640,
         "center": true,
         "resizable": true,
-        "backgroundColor": "#090c17",
+        "backgroundColor": "#1a2230",
         "theme": "Dark"
       },
       {

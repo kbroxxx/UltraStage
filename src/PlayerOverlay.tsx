@@ -9,6 +9,7 @@ import {
   Song,
   formatTime,
 } from "./types";
+import { applyTheme, normalizeAppearance } from "./looks";
 
 interface PlayerStartedPayload {
   song: Song;
@@ -35,6 +36,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   sungColor: "#A573FF",
   p2SungColor: "#58D6BE",
   sortBy: "artist_asc",
+  look: "cristal",
+  color: "cristal",
+  background: "cristal",
 };
 
 function computePhraseProgress(phrase: Phrase, seconds: number): number {
@@ -91,7 +95,7 @@ export default function PlayerOverlay() {
       finishingRef.current = false;
       setSong(p.song);
       setLyrics(p.lyrics);
-      setSettings(p.settings);
+      setSettings(normalizeAppearance({ ...DEFAULT_SETTINGS, ...p.settings }));
       setQueueCount(p.queueCount);
       setVoiceOffMode(p.voiceOffMode);
       setHasLoopVideo(p.hasLoopVideo);
@@ -112,7 +116,9 @@ export default function PlayerOverlay() {
     });
 
     const u3 = listen<Song[]>("queue-updated", (e) => setQueueCount(e.payload.length));
-    const u4 = listen<AppSettings>("settings-updated", (e) => setSettings(e.payload));
+    const u4 = listen<AppSettings>("settings-updated", (e) =>
+      setSettings(normalizeAppearance({ ...DEFAULT_SETTINGS, ...e.payload }))
+    );
 
     return () => {
       u1.then((f) => f());
@@ -173,12 +179,16 @@ export default function PlayerOverlay() {
 
   const patchSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...patch };
+      const next = normalizeAppearance({ ...prev, ...patch });
       invoke("save_settings", { settings: next }).catch(() => {});
       return next;
     });
     bumpHud();
   }, [bumpHud]);
+
+  useEffect(() => {
+    applyTheme(settings.color, settings.background);
+  }, [settings.color, settings.background]);
 
   if (!active || !song) return null;
 
@@ -459,6 +469,13 @@ export default function PlayerOverlay() {
 
       {/* Abajo: franja negra con alfa ajustable detrás de las letras + seekbar */}
       <div className={`bottom-scrim${song.isYoutube ? " compact" : ""}`}>
+        {countdown > 0 && (
+          <div className="countdown-stage" aria-live="polite">
+            <span key={countdown} className="countdown-number">
+              {countdown}
+            </span>
+          </div>
+        )}
         {!song.isYoutube && (
           <div
             className="lyric-band"
@@ -478,7 +495,6 @@ export default function PlayerOverlay() {
             }}
           >
             <div className="lyric-active-wrap" style={{ fontSize: `${settings.karaokeFontSize}px` }}>
-              {countdown > 0 && <span className="countdown-chip">{countdown}</span>}
               {lyrics.isDuet && activePlayer > 0 && (
                 <span className="duet-badge" style={{ color: activeColor }}>
                   {activePlayer === 2 ? "P2" : "P1"}

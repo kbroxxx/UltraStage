@@ -77,6 +77,10 @@ fn default_sort_by() -> String {
     "artist_asc".to_string()
 }
 
+fn default_look() -> String {
+    "cristal".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -97,6 +101,12 @@ pub struct AppSettings {
     pub p2_sung_color: String,
     #[serde(default = "default_sort_by")]
     pub sort_by: String,
+    #[serde(default = "default_look")]
+    pub look: String,
+    #[serde(default = "default_look")]
+    pub color: String,
+    #[serde(default = "default_look")]
+    pub background: String,
 }
 
 impl Default for AppSettings {
@@ -117,6 +127,9 @@ impl Default for AppSettings {
             sung_color: "#A573FF".to_string(),
             p2_sung_color: "#58D6BE".to_string(),
             sort_by: default_sort_by(),
+            look: default_look(),
+            color: default_look(),
+            background: default_look(),
         }
     }
 }
@@ -143,6 +156,43 @@ pub struct LibraryPayload {
     pub has_yt_dlp: bool,
     pub load_ms: u64,
     pub settings: AppSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCopy {
+    pub txt_path: String,
+    pub folder: String,
+    pub folder_name: String,
+    pub txt_name: String,
+    pub audio_name: String,
+    pub artist: String,
+    pub title: String,
+    pub year: String,
+    pub bpm: f64,
+    pub size_bytes: u64,
+    pub has_voice_off: bool,
+    pub is_video: bool,
+    pub mtime_secs: u64,
+    pub shared_folder: bool,
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateGroup {
+    pub key: String,
+    pub label: String,
+    pub reason: String,
+    pub copies: Vec<DuplicateCopy>,
+    pub reclaimable_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteSongResult {
+    pub freed_bytes: u64,
+    pub deleted_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

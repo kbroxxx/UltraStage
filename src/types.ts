@@ -82,6 +82,9 @@ export interface AppSettings {
   sungColor: string;
   p2SungColor: string;
   sortBy: SortMode;
+  look: string;
+  color: string;
+  background: string;
 }
 
 export interface YouTubeResult {
@@ -91,6 +94,37 @@ export interface YouTubeResult {
   durationLabel: string;
   url: string;
   thumbnail: string;
+}
+
+export interface DuplicateCopy {
+  txtPath: string;
+  folder: string;
+  folderName: string;
+  txtName: string;
+  audioName: string;
+  artist: string;
+  title: string;
+  year: string;
+  bpm: number;
+  sizeBytes: number;
+  hasVoiceOff: boolean;
+  isVideo: boolean;
+  mtimeSecs: number;
+  sharedFolder: boolean;
+  recommended: boolean;
+}
+
+export interface DuplicateGroup {
+  key: string;
+  label: string;
+  reason: string;
+  copies: DuplicateCopy[];
+  reclaimableBytes: number;
+}
+
+export interface DeleteSongResult {
+  freedBytes: number;
+  deletedPath: string;
 }
 
 export interface LibraryPayload {
@@ -119,10 +153,11 @@ export interface PlaybackSnapshot {
   finished: boolean;
 }
 
-export function coverUrl(filePath: string): string {
+export function coverUrl(filePath: string, rev?: string | number): string {
   if (!filePath) return "";
   if (filePath.startsWith("http://") || filePath.startsWith("https://")) return filePath;
-  return `http://cover.localhost/${encodeURIComponent(filePath)}`;
+  const base = `http://cover.localhost/${encodeURIComponent(filePath)}`;
+  return rev ? `${base}?v=${encodeURIComponent(String(rev))}` : base;
 }
 
 export function formatTime(sec: number): string {

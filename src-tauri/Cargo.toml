@@ -1,6 +1,6 @@
 [package]
 name = "ultrastage"
-version = "1.0.0"
+version = "1.1.0"
 description = "UltraStage — Karaoke portable para Windows (Rust + Tauri + mpv)"
 edition = "2021"
 

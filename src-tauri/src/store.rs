@@ -64,6 +64,8 @@ pub fn load_settings() -> AppSettings {
     let Ok(content) = fs::read_to_string(&file) else {
         return s;
     };
+    let mut saw_color = false;
+    let mut saw_background = false;
     for line in content.lines() {
         let Some((k, v)) = line.split_once('=') else {
             continue;
@@ -85,9 +87,25 @@ pub fn load_settings() -> AppSettings {
             "sungcolor" => if is_hex_color(val) { s.sung_color = val.to_string(); },
             "p2sungcolor" => if is_hex_color(val) { s.p2_sung_color = val.to_string(); },
             "sortby" => if !val.is_empty() { s.sort_by = val.to_string(); },
+            "look" => if is_look_id(val) { s.look = val.to_ascii_lowercase(); },
+            "color" => if is_look_id(val) {
+                s.color = val.to_ascii_lowercase();
+                saw_color = true;
+            },
+            "background" => if is_look_id(val) {
+                s.background = val.to_ascii_lowercase();
+                saw_background = true;
+            },
             _ => {}
         }
     }
+    if !saw_color {
+        s.color = s.look.clone();
+    }
+    if !saw_background {
+        s.background = s.look.clone();
+    }
+    s.look = s.background.clone();
     // Leer también card_size.txt si existe
     let card_file = paths::base_dir().join("card_size.txt");
     if let Ok(text) = fs::read_to_string(&card_file) {
@@ -101,7 +119,7 @@ pub fn load_settings() -> AppSettings {
 pub fn save_settings(s: &AppSettings) {
     let file = paths::settings_file();
     let content = format!(
-        "Volume={}\r\nPreviewVolume={}\r\nPitch={}\r\nVocalsVolume={}\r\nInstrumentalVolume={}\r\nKaraokeFontSize={}\r\nLyricBgAlpha={}\r\nLyricOffsetMs={}\r\nCardSize={}\r\nFullscreen={}\r\nYouTubeAutoKaraoke={}\r\nTextColor={}\r\nSungColor={}\r\nP2SungColor={}\r\nSortBy={}\r\n",
+        "Volume={}\r\nPreviewVolume={}\r\nPitch={}\r\nVocalsVolume={}\r\nInstrumentalVolume={}\r\nKaraokeFontSize={}\r\nLyricBgAlpha={}\r\nLyricOffsetMs={}\r\nCardSize={}\r\nFullscreen={}\r\nYouTubeAutoKaraoke={}\r\nTextColor={}\r\nSungColor={}\r\nP2SungColor={}\r\nSortBy={}\r\nLook={}\r\nColor={}\r\nBackground={}\r\n",
         s.volume,
         s.preview_volume,
         s.pitch,
@@ -116,7 +134,10 @@ pub fn save_settings(s: &AppSettings) {
         s.text_color,
         s.sung_color,
         s.p2_sung_color,
-        s.sort_by
+        s.sort_by,
+        s.background,
+        s.color,
+        s.background
     );
     let _ = fs::write(file, content);
     let _ = fs::write(paths::base_dir().join("card_size.txt"), s.card_size.to_string());
@@ -124,6 +145,13 @@ pub fn save_settings(s: &AppSettings) {
 
 fn is_hex_color(s: &str) -> bool {
     s.starts_with('#') && (s.len() == 7 || s.len() == 9) && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_look_id(s: &str) -> bool {
+    matches!(
+        s.to_ascii_lowercase().as_str(),
+        "cristal" | "aurora" | "atardecer" | "oceano" | "neon" | "escenario"
+    )
 }
 
 pub fn path_mtime_secs(path: &Path) -> u64 {
